@@ -1,0 +1,104 @@
+diff --git a/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/AdvertisementData.java b/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/AdvertisementData.java
+index 21a6d51..14f00da 100644
+--- a/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/AdvertisementData.java
++++ b/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/AdvertisementData.java
+@@ -1,5 +1,8 @@
+ package com.bleplx.adapter;
+ 
++import android.os.ParcelUuid;
++import android.util.SparseArray;
++
+ import java.nio.ByteBuffer;
+ import java.nio.ByteOrder;
+ import java.nio.charset.Charset;
+@@ -10,6 +13,7 @@ import java.util.List;
+ import java.util.Map;
+ import java.util.Objects;
+ import java.util.UUID;
++import com.polidea.rxandroidble2.scan.ScanRecord;
+ 
+ public class AdvertisementData {
+ 
+@@ -69,6 +73,50 @@ public class AdvertisementData {
+     this.solicitedServiceUUIDs = solicitedServiceUUIDs;
+   }
+ 
++  /**
++   * ScanRecord.getBytes() 有时只有广播段，需叠加 getServiceData/getDeviceName。
++   */
++  public static AdvertisementData parseFromRxScanRecord(ScanRecord scanRecord) {
++    byte[] bytes = scanRecord.getBytes();
++    AdvertisementData advData = parseScanResponseData(bytes != null ? bytes : new byte[0]);
++    mergeRxScanRecordFields(advData, scanRecord);
++    return advData;
++  }
++
++  private static void mergeRxScanRecordFields(AdvertisementData advData, ScanRecord scanRecord) {
++    String deviceName = scanRecord.getDeviceName();
++    if (deviceName != null && !deviceName.isEmpty()) {
++      advData.localName = deviceName;
++    }
++
++    Map<ParcelUuid, byte[]> rxServiceData = scanRecord.getServiceData();
++    if (rxServiceData != null && !rxServiceData.isEmpty()) {
++      if (advData.serviceData == null) {
++        advData.serviceData = new HashMap<>();
++      }
++      for (Map.Entry<ParcelUuid, byte[]> entry : rxServiceData.entrySet()) {
++        ParcelUuid parcelUuid = entry.getKey();
++        byte[] value = entry.getValue();
++        if (parcelUuid != null && value != null) {
++          advData.serviceData.put(parcelUuid.getUuid(), value);
++        }
++      }
++    }
++
++    SparseArray<byte[]> manufacturer = scanRecord.getManufacturerSpecificData();
++    if (manufacturer != null && manufacturer.size() > 0) {
++      int companyId = manufacturer.keyAt(0);
++      byte[] payload = manufacturer.get(companyId);
++      if (payload != null) {
++        byte[] withCompanyId = new byte[payload.length + 2];
++        withCompanyId[0] = (byte) (companyId & 0xff);
++        withCompanyId[1] = (byte) ((companyId >> 8) & 0xff);
++        System.arraycopy(payload, 0, withCompanyId, 2, payload.length);
++        advData.manufacturerData = withCompanyId;
++      }
++    }
++  }
++
+   public static AdvertisementData parseScanResponseData(byte[] advertisement) {
+     AdvertisementData advData = new AdvertisementData();
+     advData.rawScanRecord = advertisement;
+diff --git a/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/BleModule.java b/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/BleModule.java
+index 44392b6..b2d43cf 100755
+--- a/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/BleModule.java
++++ b/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/BleModule.java
+@@ -1190,9 +1190,13 @@ public class BleModule extends ReactContextBaseJavaModule implements BleAdapter
+       .build();
+ 
+     int length = uuids == null ? 0 : uuids.length;
++    // AA13/AA02 Service Data 在 Scan Response 里，需 setServiceData(uuid,null,null) 匹配任意 payload
+     ScanFilter[] filters = new ScanFilter[length];
+     for (int i = 0; i < length; i++) {
+-      filters[i] = new ScanFilter.Builder().setServiceUuid(ParcelUuid.fromString(uuids[i].toString())).build();
++      ParcelUuid parcelUuid = ParcelUuid.fromString(uuids[i].toString());
++      filters[i] = new ScanFilter.Builder()
++        .setServiceData(parcelUuid, null, null)
++        .build();
+     }
+ 
+     scanSubscription = rxBleClient
+diff --git a/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/utils/mapper/RxScanResultToScanResultMapper.java b/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/utils/mapper/RxScanResultToScanResultMapper.java
+index 2cf4417..131066f 100644
+--- a/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/utils/mapper/RxScanResultToScanResultMapper.java
++++ b/node_modules/react-native-ble-plx/android/src/main/java/com/bleplx/adapter/utils/mapper/RxScanResultToScanResultMapper.java
+@@ -16,7 +16,7 @@ public class RxScanResultToScanResultMapper {
+       Constants.MINIMUM_MTU,
+       rxScanResult.isConnectable() == CONNECTABLE,
+       null, //overflowServiceUUIDs are not available on Android
+-      AdvertisementData.parseScanResponseData(rxScanResult.getScanRecord().getBytes())
++      AdvertisementData.parseFromRxScanRecord(rxScanResult.getScanRecord())
+     );
+   }
+ }
