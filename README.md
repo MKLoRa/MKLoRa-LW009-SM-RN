@@ -1,51 +1,194 @@
-# MKLoRaWANSM
+# MKLoRaWANSM (LW009-SM) — React Native App
 
-React Native 工程，对齐原生 **MKLoRaWAN-SM**（**LW009-SM**）SDK 与页面结构。
+React Native cross-platform configuration app (iOS + Android) for the **LW009-SM** device. The BLE SDK and page structure are ported from the native iOS module `MKLoRaWAN-SM`.
 
-> **注意**：LW009-SM 与 LW006-SB 是不同产品线，仅部分功能/UI 相似。RN 工程以 `MKLoRaWAN-SM` 原生 SDK 为协议与页面唯一依据，不可照搬 SB/MP 命令字或页面集合。
+| Item | Value |
+| --- | --- |
+| Product | LW009-SM |
+| Protocol | LW009-SM native SDK |
+| RN project | `MKLoRaWANSM` |
+| SDK prefix | `MKSM` (`mk_sm_*`) |
+| Scan service UUID | `AA13` |
+| Command characteristic | `AA02` |
+| Native reference | `/Users/aa/Desktop/MKLoRaApp/Modules/MKLoRaWAN-SM` |
 
-## 路径
+## Design instructions
 
-| 角色 | 路径 |
-|------|------|
-| RN 工程 | `/Users/aa/Desktop/RN/LoRa/MKLoRaWANSM` |
-| 原生 PB SDK | `/Users/aa/Desktop/MKLoRaApp/Modules/MKLoRaWAN-SM/MKLoRaWAN-SM/Classes/SDK` |
+The BLE layer mirrors the native SDK and lives in `src/sdk/`:
 
-## LW009-SM 与 LW006-SB 差异摘要
+- `MKSMCentralManager` — global manager: Bluetooth state, scanning, connection, the serial task queue and notification callbacks.
+- `MKSMInterface` — read commands and data parsing after the device is connected.
+- `MKSMInterfaceConfig` — configuration (write) commands.
+- `MKSMTaskAdopter` — frame parsing and task-ID mapping.
+- `MKSMSDKDefines` — protocol constants and enums.
+- `MKSMConnectModel` — connection/session state.
 
-| 项目 | LW009-SM | LW006-SB |
-|------|----------|----------|
-| 产品线 | LW004 定位标签 | LW006 定位传感器 |
-| 扫描服务 UUID | `AA07` | `AA0D` |
-| 广播数据 | Manufacturer 15B，头 `07AA` | Service Data 14B |
-| Position | Bluetooth Fix + GPS Fix | 含 WIFI / Outdoor / LR·LC GPS 等 |
-| Device Mode 子页 | Timing / Periodic / Motion | 另含 Standby 子页 |
-| 无 | Local Data Sync、Indicator Settings、PIR/BXP 过滤子页等 | 有 |
+## Scanning Stage
 
-## 协议层生成
+In this stage `MKSMCentralManager` scans and parses the advertisement data of LW009-SM devices.
 
-从原生 SDK 重新生成 TypeScript 协议文件：
+```ts
+import MKSMCentralManager from './src/sdk/MKSMCentralManager';
+
+const manager = MKSMCentralManager.shared();
+manager.delegate = {
+  mk_sm_receiveDevice: device => {
+    console.log(device.deviceName, device.macAddress, device.rssi, device.voltage);
+  },
+};
+await manager.startScan();
+// Stop when the device list is ready.
+manager.stopScan();
+```
+
+## Connection Stage
+
+The advertisement data includes whether the device requires a password (`needPassword`). Pass an 8-character password when required; otherwise connect without a password.
+
+```ts
+await manager.connectPeripheral(device.id);              // no password
+await manager.connectPeripheral(device.id, '12345678');  // password required
+```
+
+```ts
+await manager.disconnect();
+```
+
+# Get Started
+
+### Development environment
+
+- Node.js >= 22 and npm.
+- iOS: Xcode + CocoaPods; run `cd ios && pod install` before building.
+- Android: Android Studio (SDK 36), JDK 17+ and USB debugging enabled on the phone.
+
+### Install and run
 
 ```bash
 cd /Users/aa/Desktop/RN/LoRa/MKLoRaWANSM
+npm install
+npm start
+```
+
+In another terminal:
+
+```bash
+npm run ios      # iOS
+# or
+npm run android  # Android
+```
+
+On Android, if Metro cannot connect, run `npm run android:reverse` and build again. Grant Bluetooth and location / nearby-devices permissions on first launch.
+
+## Start Developing
+
+### Get the shared instance of the manager
+
+```ts
+const manager = MKSMCentralManager.shared();
+```
+
+### 1. Scan for devices
+
+```ts
+manager.delegate = {
+  mk_sm_receiveDevice: device => {
+    // device: ScannedDeviceModel
+  },
+};
+await manager.startScan();
+manager.stopScan();
+```
+
+### 2. Connect to a device
+
+```ts
+try {
+  const device = await manager.connectPeripheral(deviceId, password);
+  // connected
+} catch (error) {
+  // connection failed
+}
+```
+
+### 3. Monitor the connection state
+
+```ts
+const status = manager.connectStatus;        // CentralConnectStatus
+const bluetooth = manager.centralStatus();   // CentralManagerStatus
+```
+
+```ts
+manager.setTabBarDisconnectListener({
+  onDisconnectType: type => {
+    // mk_sm_deviceDisconnectTypeNotification
+  },
+  onConnectStateChanged: () => {
+    // mk_sm_peripheralConnectStateChangedNotification
+  },
+  onCentralStateChanged: () => {
+    // mk_sm_centralManagerStateChangedNotification
+  },
+});
+```
+
+The raw notification names are exported as well:
+
+```ts
+import {NOTIFICATIONS} from './src/sdk/MKSMCentralManager';
+// NOTIFICATIONS.connectStateChanged / centralStateChanged / deviceDisconnectType
+```
+
+### 4. Read and configure the device
+
+After the device is connected, use the helpers in `MKSMInterface` (reads) and `MKSMInterfaceConfig` (configuration). They are thin wrappers around the manager's serial task queue:
+
+```ts
+manager.addTaskWithTaskID(
+  operationID,
+  commandHex,
+  response => {
+    // response.result contains the parsed data
+  },
+  error => {
+    // handle the error
+  },
+);
+```
+
+Read and config helpers follow the native block pattern: `helper(sucBlock, failedBlock)`.
+
+### 5. Monitor device logs
+
+```ts
+manager.logDelegate = {
+  mk_sm_receiveLog: log => {
+    console.log(log);
+  },
+};
+manager.notifyLogData(true);
+```
+
+## SDK code generation
+
+Regenerate the TypeScript protocol layer from the native SDK after updating the native module:
+
+```bash
 python3 scripts/generate_operation_id.py
 python3 scripts/generate_interface.py
 python3 scripts/generate_task_adopter.py
 node scripts/buildMKSMInterfaceConfig.mjs
 ```
 
-或一键 bootstrap（从 SB 模板复制后，会替换为 PB 命名与 SDK 路径）：
+## Project notes
 
-```bash
-python3 scripts/setup_pb_project.py
-```
+- LW009-SM and LW006-SB are different product lines. Use the SM native SDK as the only reference for commands and pages.
+- Advertisement: scanned by service `AA13`.
+- Position: Bluetooth Fix + GPS Fix. Device modes: Timing / Periodic / Motion.
+- No Local Data Sync or Indicator Settings pages.
+- Includes Park settings and slave update (SlaveUpdateScreen), which are SM-specific.
+- `react-native-ble-plx` is patched through `patch-package`; run `npm run android:rebuild` after changing the patch.
 
-## 运行
+# Change log
 
-```bash
-npm install
-cd ios && pod install && cd ..
-npm run ios    # 或 npm run android
-```
-
-图片资源在 `assets/images/`（`pb_*` 前缀）。
+* 20261210 Rewrite the README in English;
